@@ -4,7 +4,7 @@
 trading-py-commons @ git+https://github.com/trogers1052/trading-py-commons.git@v0.2.0
 
 # Core
-pydantic==2.12.5
+pydantic==2.13.3
 pydantic-settings==2.13.1
 
 # Database
