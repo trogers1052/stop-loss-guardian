@@ -5,7 +5,7 @@ trading-py-commons @ git+https://github.com/trogers1052/trading-py-commons.git@v
 
 # Core
 pydantic==2.12.5
-pydantic-settings==2.13.1
+pydantic-settings==2.14.0
 
 # Database
 psycopg2-binary==2.9.11
