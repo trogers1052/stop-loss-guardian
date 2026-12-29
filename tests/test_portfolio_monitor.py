@@ -159,12 +159,14 @@ class TestHeatCalculation:
         mock_redis_client.get_all_stop_orders.return_value = {}
 
         risks, sector_heat, total = monitor._calculate_actual_heat([pos], {})
-        # Risk = (50 - 47) / 50 = 6%, dollar risk = 10 * 3 = 30
-        # Account = 1000, risk_pct = 30/1000 = 0.03
+        # Measured from CURRENT price: (48 - 47) / 48 = 2.08%, $ risk = 10 * 1 = 10
+        # Account = 1000, risk_pct = 10/1000 = 0.01
         assert "CCJ" in risks
-        assert abs(risks["CCJ"]["risk_pct"] - 0.03) < 0.001
-        assert abs(risks["CCJ"]["stop_distance_pct"] - 0.06) < 0.001
-        assert abs(total - 0.03) < 0.001
+        assert abs(risks["CCJ"]["risk_pct"] - 0.01) < 0.0001
+        assert abs(risks["CCJ"]["stop_distance_pct"] - 1 / 48) < 0.0001
+        assert abs(total - 0.01) < 0.0001
+        # The already-sunk loss is reported, but does not count as heat
+        assert risks["CCJ"]["dollar_risk_from_entry"] == 30.0
 
     def test_heat_without_stop_uses_default(self, monitor, mock_redis_client):
         """No stop = use default 10% stop distance."""
@@ -175,10 +177,11 @@ class TestHeatCalculation:
             quantity=Decimal("5"),
         )
         risks, _, total = monitor._calculate_actual_heat([pos], {})
-        # Default 10% stop: dollar risk = 5 * 100 * 0.10 = 50
-        # risk_pct = 50/1000 = 0.05
-        assert abs(risks["AAPL"]["risk_pct"] - 0.05) < 0.001
+        # Default 10% of current value: dollar risk = 5 * 98 * 0.10 = 49
+        # risk_pct = 49/1000 = 0.049
+        assert abs(risks["AAPL"]["risk_pct"] - 0.049) < 0.0001
         assert risks["AAPL"]["has_stop"] is False
+        assert risks["AAPL"]["dollar_risk_from_entry"] is None
 
     def test_heat_prefers_robinhood_stop(self, monitor, mock_redis_client):
         """Robinhood stop order takes priority over tracking stop."""
@@ -192,8 +195,8 @@ class TestHeatCalculation:
         stop_orders = {"CCJ": {"stop_price": "47.00"}}  # Robinhood says $47
 
         risks, _, total = monitor._calculate_actual_heat([pos], stop_orders)
-        # Should use $47 (Robinhood), not $45 (tracking)
-        assert abs(risks["CCJ"]["stop_distance_pct"] - 0.06) < 0.001
+        # Should use $47 (Robinhood), not $45 (tracking): (48 - 47) / 48
+        assert abs(risks["CCJ"]["stop_distance_pct"] - 1 / 48) < 0.0001
 
     def test_sector_heat_aggregation(self, monitor, mock_redis_client):
         """Sector heat sums risk from all positions in same sector."""
@@ -215,6 +218,70 @@ class TestHeatCalculation:
         ccj_risk = risks["CCJ"]["risk_pct"]
         urnm_risk = risks["URNM"]["risk_pct"]
         assert abs(sector_heat["uranium"] - (ccj_risk + urnm_risk)) < 0.001
+
+
+    def test_trailed_winner_adds_risk_not_offset(self, monitor):
+        """A winner whose stop trailed above entry still has positive risk.
+
+        Entry-based heat gave it NEGATIVE risk, which offset the losers.
+        """
+        winner = make_position(
+            symbol="CAT", entry_price=Decimal("50.00"),
+            current_price=Decimal("60.00"), quantity=Decimal("10"),
+            stop_loss_price=Decimal("55.00"),
+        )
+        loser = make_position(
+            symbol="RTX", entry_price=Decimal("50.00"),
+            current_price=Decimal("49.00"), quantity=Decimal("10"),
+            stop_loss_price=Decimal("47.00"),
+        )
+        risks, _, total = monitor._calculate_actual_heat([winner, loser], {})
+        assert risks["CAT"]["dollar_risk"] == 50.0   # 10 * (60 - 55)
+        assert risks["CAT"]["dollar_risk_from_entry"] == -50.0
+        assert risks["RTX"]["dollar_risk"] == 20.0   # 10 * (49 - 47)
+        assert abs(total - 0.07) < 0.0001
+
+    def test_gap_through_stop_uses_worst_case(self, monitor):
+        """Price at/below an unfilled stop: the stop no longer bounds the loss."""
+        pos = make_position(
+            symbol="CCJ", entry_price=Decimal("50.00"),
+            current_price=Decimal("45.00"), quantity=Decimal("10"),
+            stop_loss_price=Decimal("47.00"),
+        )
+        risks, _, total = monitor._calculate_actual_heat([pos], {})
+        # Default 10% of current value: 10 * 45 * 0.10 = 45 -> 4.5%
+        assert risks["CCJ"]["gapped_through_stop"] is True
+        assert risks["CCJ"]["has_stop"] is True
+        assert abs(total - 0.045) < 0.0001
+
+    def test_losing_book_with_stops_is_not_overheated(
+        self, monitor, mock_redis_client
+    ):
+        """Regression: the 2026-12-29 book (SLV + IAUM, both stopped).
+
+        Entry-based heat read 12.4% and halted all entries; the real risk
+        to the stops from current prices is about 2.6%.
+        """
+        mock_redis_client.get_account_state.return_value = (
+            unittest.mock.MagicMock(total_equity=Decimal("1111.71"))
+        )
+        slv = make_position(
+            symbol="SLV", entry_price=Decimal("42.21"),
+            current_price=Decimal("37.1244"), quantity=Decimal("9"),
+        )
+        iaum = make_position(
+            symbol="IAUM", entry_price=Decimal("38.25"),
+            current_price=Decimal("35.3450"), quantity=Decimal("22"),
+        )
+        stop_orders = {
+            "SLV": {"stop_price": "36.00000000"},
+            "IAUM": {"stop_price": "34.50000000"},
+        }
+        risks, _, total = monitor._calculate_actual_heat([slv, iaum], stop_orders)
+        assert 0.025 < total < 0.027
+        assert total < 0.12  # below the halt limit
+        entry_heat = sum(r["dollar_risk_from_entry"] for r in risks.values()) / 1111.71
+        assert entry_heat > 0.12  # the old metric would have halted
 
 
 # ------------------------------------------------------------------

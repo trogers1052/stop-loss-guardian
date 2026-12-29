@@ -246,7 +246,21 @@ class PortfolioMonitor:
         positions: List[Position],
         stop_orders: Dict[str, dict],
     ) -> tuple:
-        """Calculate actual portfolio heat from real stop distances.
+        """Calculate actual portfolio heat: what is still at risk from here.
+
+        Heat is measured from the CURRENT price to the stop, not from entry.
+        Measuring from entry counted losses already sitting in the position as
+        risk still ahead (so a losing book stayed "halted" forever), and gave a
+        winner whose stop had trailed above entry a NEGATIVE risk that silently
+        offset the losers.
+
+        - stop below current: risk = shares * (current - stop)
+        - no stop: worst case, configured default % of current value
+        - price at/through the stop (gap-through, stop not yet filled): the
+          stop no longer bounds the loss, so treat it like no stop
+
+        Each position also reports ``dollar_risk_from_entry`` (entry - stop,
+        can be negative) for display only; it does not feed the heat total.
 
         Returns:
             (position_risks, sector_heat, total_heat)
@@ -254,6 +268,10 @@ class PortfolioMonitor:
         position_risks: Dict[str, dict] = {}
         sector_heat: Dict[str, float] = {}
         total_heat = 0.0
+
+        account_state = self.redis.get_account_state()
+        total_equity = float(account_state.total_equity) if account_state else 0.0
+        default_pct = float(settings.default_stop_loss_pct) / 100.0
 
         for pos in positions:
             entry = float(pos.entry_price) if pos.entry_price else 0.0
@@ -272,21 +290,15 @@ class PortfolioMonitor:
                     pass
             if stop_price is None and pos.stop_loss_price is not None:
                 stop_price = float(pos.stop_loss_price)
+            has_stop = bool(stop_price and stop_price > 0)
+            gapped = has_stop and current <= stop_price
 
-            # Calculate risk for this position
-            if stop_price and stop_price > 0:
-                # Actual risk = (entry - stop) / entry as fraction
-                stop_distance_pct = (entry - stop_price) / entry
-                # Risk in dollar terms = shares * (entry - stop)
-                dollar_risk = shares * (entry - stop_price)
+            if has_stop and not gapped:
+                stop_distance_pct = (current - stop_price) / current
+                dollar_risk = shares * (current - stop_price)
             else:
-                # No stop = worst case: use configured default (10%)
-                stop_distance_pct = float(settings.default_stop_loss_pct) / 100.0
-                dollar_risk = shares * entry * stop_distance_pct
-
-            # Get account equity for risk % calculation
-            account_state = self.redis.get_account_state()
-            total_equity = float(account_state.total_equity) if account_state else 0.0
+                stop_distance_pct = default_pct
+                dollar_risk = shares * current * default_pct
 
             risk_pct = dollar_risk / total_equity if total_equity > 0 else 0.0
             total_heat += risk_pct
@@ -298,6 +310,10 @@ class PortfolioMonitor:
                 "stop_distance_pct": round(stop_distance_pct, 4),
                 "stop_price": stop_price,
                 "dollar_risk": round(dollar_risk, 2),
+                "dollar_risk_from_entry": (
+                    round(shares * (entry - stop_price), 2) if has_stop else None
+                ),
+                "gapped_through_stop": gapped,
                 "sector": sector,
                 "has_stop": stop_price is not None,
             }
