@@ -455,6 +455,23 @@ class TestEnrichPositions:
         result = guardian._enrich_positions([pos])
         assert result[0].stop_loss_price == Decimal("88.00")
 
+    def test_stale_robinhood_copy_is_not_protection(self, guardian):
+        """A broker stop cancelled at Robinhood leaves a 'robinhood' row in
+        the table; it must not be mistaken for a manual stop."""
+        pos = make_position()
+        guardian.redis.enrich_position.return_value = {
+            "current_price": Decimal("95"), "current_equity": Decimal("950"),
+            "percent_change": Decimal("-5"), "equity_change": Decimal("-50"),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        guardian.redis.get_stop_order.return_value = None
+        guardian.repo.get_stop_loss_tracking.return_value = make_tracking(
+            stop_loss_price=Decimal("90.00"), stop_loss_type="robinhood",
+        )
+        result = guardian._enrich_positions([pos])
+        assert result[0].stop_loss_price is None
+        assert not result[0].has_stop_loss
+
     def test_no_stop_anywhere(self, guardian):
         pos = make_position()
         guardian.redis.enrich_position.return_value = {
@@ -528,3 +545,27 @@ class TestCheckPositionSize:
             stop_price=Decimal("11.25"),
             account_balance=Decimal("888"),
         )
+
+
+# ---------------------------------------------------------------------------
+# _sync_positions_to_tracking
+# ---------------------------------------------------------------------------
+
+class TestSyncPositionsToTracking:
+    def test_writes_resolved_broker_stop(self, guardian):
+        pos = make_position(symbol="SLV", stop_loss_price=Decimal("36.00"),
+                            stop_loss_type="robinhood")
+        pos.stop_loss_pct = Decimal("14.7")
+        guardian._sync_positions_to_tracking([pos])
+        kw = guardian.repo.upsert_stop_loss_tracking.call_args.kwargs
+        assert kw["stop_loss_price"] == Decimal("36.00")
+        assert kw["stop_loss_type"] == "robinhood"
+        assert kw["stop_loss_pct"] == Decimal("14.7")
+        assert kw["overwrite_stop"] is True
+
+    def test_writes_none_when_no_stop(self, guardian):
+        """No stop resolved -> NULL is written, clearing any stale copy."""
+        guardian._sync_positions_to_tracking([make_position()])
+        kw = guardian.repo.upsert_stop_loss_tracking.call_args.kwargs
+        assert kw["stop_loss_price"] is None
+        assert kw["overwrite_stop"] is True

@@ -285,9 +285,16 @@ class StopLossGuardian:
                     pos.stop_loss_pct = ((pos.entry_price - pos.stop_loss_price) / pos.entry_price) * 100
                 logger.debug(f"{pos.symbol}: Found Robinhood stop @ ${pos.stop_loss_price}")
             else:
-                # Fall back to tracking table (manual entries)
+                # Fall back to tracking table (manual entries only). A row of
+                # type "robinhood" is a copy of a broker stop written by an
+                # earlier sync; with no stop in Redis now, that order is gone
+                # and the copy must not count as protection.
                 tracking = self.repo.get_stop_loss_tracking(pos.symbol)
-                if tracking and tracking.stop_loss_price:
+                if (
+                    tracking
+                    and tracking.stop_loss_price
+                    and tracking.stop_loss_type != "robinhood"
+                ):
                     pos.stop_loss_price = tracking.stop_loss_price
                     pos.stop_loss_type = tracking.stop_loss_type
                     pos.stop_loss_pct = tracking.stop_loss_pct
@@ -297,15 +304,26 @@ class StopLossGuardian:
         return enriched
 
     def _sync_positions_to_tracking(self, positions: List[Position]):
-        """Ensure all positions are in the stop_loss_tracking table."""
+        """Mirror each position, and the stop it is checked against, into
+        stop_loss_tracking.
+
+        The stop written is the one _enrich_positions resolved: the live
+        Robinhood stop if there is one, else a manual stop, else none. It is
+        written as-is (NULL included) so the table never shows a stop the
+        guardian does not see, nor misses one it does.
+        """
         for pos in positions:
             self.repo.upsert_stop_loss_tracking(
                 symbol=pos.symbol,
                 position_id=pos.position_id,
                 entry_price=pos.entry_price,
                 quantity=pos.quantity,
+                stop_loss_price=pos.stop_loss_price,
+                stop_loss_type=pos.stop_loss_type,
+                stop_loss_pct=pos.stop_loss_pct,
                 current_price=pos.current_price,
                 current_drawdown_pct=pos.current_drawdown_pct,
+                overwrite_stop=True,
             )
 
     def _check_position(self, position: Position):
