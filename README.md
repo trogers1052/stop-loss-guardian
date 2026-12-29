@@ -60,8 +60,11 @@ endpoint for observability.
   configured window (date from the tracking table, with a Redis fallback).
 - **Position sizing** — calculates max shares for a trade under a 2% risk cap and a
   20% position-concentration cap, and flags stocks too expensive for the account.
-- **Portfolio-level risk monitor** — actual portfolio heat from real stop
-  distances, daily P&L, stops-hit-today counting, gap-risk detection, and a
+- **Portfolio-level risk monitor** — actual portfolio heat: what is still at
+  risk from the *current* price down to each real stop (not from entry, which
+  counted already-sunk losses as future risk and let trailed winners offset
+  losers; a price through an unfilled stop counts as the no-stop worst case),
+  daily P&L, stops-hit-today counting, gap-risk detection, and a
   circuit breaker that halts new entries when limits are breached.
 - **Restart-safe state** — drawdown-alert cooldowns persist in Redis so a restart
   doesn't replay alerts.
