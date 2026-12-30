@@ -265,6 +265,45 @@ class TestUpsertStopLossTracking:
         repo.conn.rollback.assert_called_once()
 
 
+    def test_default_keeps_stored_stop_when_null(self, repo):
+        cur = _make_cursor(fetchone=(1,))
+        _attach_cursor(repo, cur)
+        repo.upsert_stop_loss_tracking(
+            symbol="AAPL", position_id=1,
+            entry_price=Decimal("100"), quantity=Decimal("10"),
+        )
+        sql = cur.execute.call_args[0][0]
+        assert "COALESCE(EXCLUDED.stop_loss_price" in sql
+
+    def test_overwrite_sets_stop_columns_exactly(self, repo):
+        """overwrite_stop writes NULL through, so a cancelled stop is cleared."""
+        cur = _make_cursor(fetchone=(1,))
+        _attach_cursor(repo, cur)
+        repo.upsert_stop_loss_tracking(
+            symbol="AAPL", position_id=1,
+            entry_price=Decimal("100"), quantity=Decimal("10"),
+            overwrite_stop=True,
+        )
+        sql, params = cur.execute.call_args[0]
+        assert "COALESCE" not in sql
+        assert "stop_loss_price = EXCLUDED.stop_loss_price" in sql
+        assert params[4] is None and params[5] is None and params[6] is None
+
+    def test_enum_stop_type_stored_as_value(self, repo):
+        from stop_loss_guardian.models import StopLossType
+        cur = _make_cursor(fetchone=(1,))
+        _attach_cursor(repo, cur)
+        repo.upsert_stop_loss_tracking(
+            symbol="AAPL", position_id=1,
+            entry_price=Decimal("100"), quantity=Decimal("10"),
+            stop_loss_price=Decimal("90"), stop_loss_type=StopLossType.MANUAL,
+            stop_loss_pct=Decimal("0"),
+        )
+        params = cur.execute.call_args[0][1]
+        assert params[5] == "manual" and type(params[5]) is str
+        assert params[6] == "0"  # a 0% stop is still a stop, not NULL
+
+
 class TestUpdateStopLoss:
     def test_commits(self, repo):
         cur = _make_cursor()

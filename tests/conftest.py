@@ -227,6 +227,7 @@ def make_tracking(
     stop_loss_price: Optional[Decimal] = None,
     next_earnings_date: Optional[datetime] = None,
     tracking_id: int = 1,
+    stop_loss_type: Optional[str] = None,
 ) -> StopLossRecord:
     """Create a StopLossRecord with sensible defaults for tests."""
     now = datetime.now(timezone.utc)
@@ -237,7 +238,7 @@ def make_tracking(
         entry_price=Decimal("100.00"),
         quantity=Decimal("10"),
         stop_loss_price=stop_loss_price,
-        stop_loss_type=None,
+        stop_loss_type=stop_loss_type,
         stop_loss_pct=None,
         current_price=Decimal("95.00"),
         current_drawdown_pct=Decimal("-5.00"),

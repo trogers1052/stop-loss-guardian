@@ -191,8 +191,26 @@ class Repository:
         stop_loss_pct: Optional[Decimal] = None,
         current_price: Optional[Decimal] = None,
         current_drawdown_pct: Optional[Decimal] = None,
+        overwrite_stop: bool = False,
     ) -> int:
-        """Insert or update stop loss tracking record."""
+        """Insert or update stop loss tracking record.
+
+        By default a NULL stop argument keeps the stored stop (COALESCE), so a
+        caller that only refreshes prices cannot erase a manual stop. With
+        ``overwrite_stop=True`` the stop columns are set exactly as given,
+        NULL included: the per-cycle sync uses this so a broker stop that was
+        cancelled at Robinhood is cleared instead of lingering in the table.
+        """
+        if overwrite_stop:
+            stop_cols = """
+                stop_loss_price = EXCLUDED.stop_loss_price,
+                stop_loss_type = EXCLUDED.stop_loss_type,
+                stop_loss_pct = EXCLUDED.stop_loss_pct,"""
+        else:
+            stop_cols = """
+                stop_loss_price = COALESCE(EXCLUDED.stop_loss_price, stop_loss_tracking.stop_loss_price),
+                stop_loss_type = COALESCE(EXCLUDED.stop_loss_type, stop_loss_tracking.stop_loss_type),
+                stop_loss_pct = COALESCE(EXCLUDED.stop_loss_pct, stop_loss_tracking.stop_loss_pct),"""
         query = """
             INSERT INTO stop_loss_tracking (
                 symbol, position_id, entry_price, quantity,
@@ -204,10 +222,7 @@ class Repository:
             ON CONFLICT (symbol, position_id)
             DO UPDATE SET
                 entry_price = EXCLUDED.entry_price,
-                quantity = EXCLUDED.quantity,
-                stop_loss_price = COALESCE(EXCLUDED.stop_loss_price, stop_loss_tracking.stop_loss_price),
-                stop_loss_type = COALESCE(EXCLUDED.stop_loss_type, stop_loss_tracking.stop_loss_type),
-                stop_loss_pct = COALESCE(EXCLUDED.stop_loss_pct, stop_loss_tracking.stop_loss_pct),
+                quantity = EXCLUDED.quantity,""" + stop_cols + """
                 current_price = EXCLUDED.current_price,
                 current_drawdown_pct = EXCLUDED.current_drawdown_pct,
                 price_updated_at = NOW(),
@@ -218,9 +233,10 @@ class Repository:
             with self.conn.cursor() as cur:
                 cur.execute(query, (
                     symbol, position_id, str(entry_price), str(quantity),
-                    str(stop_loss_price) if stop_loss_price else None,
-                    stop_loss_type,
-                    str(stop_loss_pct) if stop_loss_pct else None,
+                    str(stop_loss_price) if stop_loss_price is not None else None,
+                    # StopLossType is a str Enum; store its plain value.
+                    getattr(stop_loss_type, "value", stop_loss_type),
+                    str(stop_loss_pct) if stop_loss_pct is not None else None,
                     str(current_price) if current_price else None,
                     str(current_drawdown_pct) if current_drawdown_pct else None,
                 ))
